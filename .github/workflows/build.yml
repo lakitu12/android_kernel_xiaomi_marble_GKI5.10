@@ -9,8 +9,8 @@ name: Build marble LineageOS 24.0 (sm8450, 5.10.269) - DroidSpaces + SukiSU Nova
 #   * DroidSpaces kABI padding + arch/arm64/configs/marble_gki.fragment（4da795e）
 #   * susfs4ksu gki-android12-5.10 @ 3c8f72e 整份烘进树（5332250）
 # 构建期只剩两件「不属于本仓库」的注入，都按 pin 钉死：
-#   * SukiSU `builtin`（drivers/kernelsu + KernelSU uapi，setup.sh 注入；SUSFS 的
-#     Kconfig 开关和 supercall 只在这条线上有），外加 patch-ksu-mount-hide.py 的一处修补；
+#   * SukiSU Nova `builtin`（drivers/kernelsu + uapi，CI 自己 clone + checkout + 注入；
+#     SUSFS 的 Kconfig 开关和 supercall 只在这条线上有）；
 #   * KernelPatch 预补丁（kptools 把 kpimg 打进 Image，KPM 才不是 os error 95）。
 
 on:
@@ -41,27 +41,31 @@ env:
   # code 0x36000002 -- BTI" + "Kernel panic - not syncing: bad mode" (qcom_tsens, ~0.3s),
   # captured in the device minidump partition 2026-10-16. Source: clang main-kernel branch.
   CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main-kernel/clang-r596125.tar.gz
-  # SukiSU Nova `builtin` branch (v3.0.0, UAPI 6), pinned. Only this branch
+  # SukiSU Nova `builtin` branch (v3.0.1 line, UAPI 7), pinned. Only this branch
   # ships the CONFIG_KSU_SUSFS* knobs and the ksu_susfs_* supercalls; the main
   # line has none, so SUSFS is impossible there.
-  # The pin must stay on the same UAPI line as the manager APK: the v4.3.0 and
-  # the Nova 3.0.0 managers are both UAPI 6. A mismatch makes ksud refuse every
-  # write.
-  # 4bec532 is SukiSU-Nova 3.0.0. It keeps the SukiSU#1035 per-record mount_hide
-  # fix, and its symbol lookup still misses the CFI jump table on 5.10, so
-  # patch-ksu-mount-hide.py is applied on top (the text edit still matches the
-  # 3.0.0 feature/mount_hide.c byte for byte; see docs/version-pins.md).
-  # 3.0.0 grew the SUSFS knob set to 11: KSU_SUSFS_PRIORITY_UID_FILTER is new and
-  # calls susfs_set_priority_uid_filter()/susfs_parse_priority_app_strings(),
-  # which only exist in SUSFS 2.4.0 - the in-tree patch is on 2.4.0 for exactly
-  # this reason. The counts below are tied to the 11 knobs.
-  KSU_PIN: 4bec532dd447e2852aa8932afa768255350c103a
+  # v3.0.1 moved releases, artifacts and the manager update source to the
+  # project's own Forgejo (git.nya.shirkneko.top:20003). The GitHub mirror is
+  # behind: its `builtin` still stops at 4bec532 (3.0.0), so the pin can only
+  # be fetched from Forgejo.
+  # c776d8ab is the builtin tip from the v3.0.1 release window (2026-12-17,
+  # before the 2026-12-21 tag). UAPI is now 7: the manager APK must be Nova
+  # 3.0.1 (UAPI 7); the 3.0.0 manager is the UAPI 6 line.
+  # `builtin` grew to 12 KSU_SUSFS knobs: KSU_SUSFS_INLINE_HOOK is new and is
+  # the only supported hook backend while SUSFS is on. The counts below are
+  # tied to the 12 knobs.
+  # mount_hide now chains to the proc_mounts.show it finds installed instead of
+  # comparing a kallsyms address, so 5.10's CFI jump table no longer defeats
+  # the filter and the old build-time patch is gone.
+  KSU_PIN: c776d8abddc2e67a4cfed5f2b6acff0f6869ada1
   # susfs4ksu is committed into the tree (5332250, then the 2.4.0 bump), so CI
   # does NOT replay the patch. The pin is recorded so the delta can be re-derived
   # byte-for-byte:
   #   branch gki-android12-5.10-dev, kernel_patches/{fs,include/linux} + 50_*.patch
-  # 2.4.0 is the interface Nova 3.0.0 expects. 5.10 has its own patch - the 6.6
-  # one from dash does not apply.
+  # 2.4.0 is the interface Nova 3.0.1 expects (v3.0.1 matches the v2.4.0 ABI).
+  # The 5.10 dev branch has not changed those files since 1904690c; fba6032
+  # (the 2026-12-24 tip) is identical for this delta. 5.10 has its own patch -
+  # the 6.6 one from dash does not apply.
   SUSFS_PIN: 1904690c58afd577f1fcf5499b4c7113377a6589
   # KernelPatch is the KPM backend. CONFIG_KPM only compiles sukisu_kpm_bridge;
   # without a KP-patched Image `ksud kpm list` returns "os error 95" and the
@@ -149,27 +153,39 @@ jobs:
 
       # KSU 是唯一在构建期注入内核树的组件（不入库，按 pin 钉死）。必须在生成
       # .config 之前跑，否则 CONFIG_KSU/CONFIG_KPM/CONFIG_KSU_SUSFS* 这些符号还不存在。
-      # 钉住 mount_hide 的两件事：open 不能再返回 -ENOENT（libincfs 会把 SystemUI 打进
-      # 崩溃循环，SukiSU#1035），以及 show 函数要按 CFI 跳表解析（5.10 的 .cfi_jt，
-      # 否则过滤器永远装不上、功能静默失效）。patch-ksu-mount-hide.py 负责后者，
-      # 匹配不上就失败，而不是编出一个「看起来正常但什么都不隐藏」的内核。
-      - name: Setup SukiSU Nova (builtin branch @ pin, UAPI 6 + SUSFS hooks)
+      # 钉住 mount_hide 的两件事：open 仍然不能返回 -ENOENT（libincfs 会把 SystemUI
+      # 打进崩溃循环，SukiSU#1035），以及过滤器仍从 file_permission 按记录安装。
+      # 3.0.1 的 mount_hide 已改成链式包装 proc_mounts.show，不再和 kallsyms 函数地址
+      # 比对，5.10 的 CFI 跳表（.cfi_jt）不再让过滤器静默失效，构建期补丁已删除。
+      - name: Setup SukiSU Nova (builtin branch @ pin, UAPI 7 + SUSFS hooks)
         if: matrix.variant == 'ksu'
         run: |
           set -e
-          # The repo moved to SukiSU-Nova/SukiSU-Nova. The pinned commit is still
-          # reachable there, but the pin's own setup.sh clones the old URL and
-          # relies on GitHub's rename redirect. Clone the new name ourselves so
-          # the git remote, the setup.sh `git pull` and the pin all point at one
-          # place; setup.sh then skips its own clone.
-          git clone -q https://github.com/SukiSU-Nova/SukiSU-Nova.git KernelSU
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/$KSU_PIN/kernel/setup.sh" | bash -s "$KSU_PIN"
+          # v3.0.1 起主仓库在自建 Forgejo，GitHub 镜像的 builtin 还停在 4bec532
+          # （3.0.0），pin 的提交只在 Forgejo 上。不调用 setup.sh：它会先 git pull，
+          # 且 clone 源/分支在 URL 里又换过一次；这里自己 clone + checkout，再做
+          # setup.sh 等价的三步（软链 / drivers/Makefile / drivers/Kconfig）。
+          git clone -q https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git KernelSU
+          git -C KernelSU checkout -q "$KSU_PIN"
+          test "$(git -C KernelSU rev-parse HEAD)" = "$(git -C KernelSU rev-parse "$KSU_PIN")" \
+            || { echo "::error::KSU checkout != KSU_PIN $KSU_PIN"; exit 1; }
+          ln -sfn ../KernelSU/kernel drivers/kernelsu
+          grep -q kernelsu drivers/Makefile \
+            || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+          grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig \
+            || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
           test "$(git -C drivers/kernelsu rev-parse HEAD)" = "$KSU_PIN" || { echo "::error::KSU pin drift"; exit 1; }
           git -C drivers/kernelsu log -1 --format='KSU @ %h %ad %s' --date=short
-          # builtin 的指纹：KSU_SUSFS 及其 10 个子开关。main 线是 0 项。
+          # builtin 的指纹：KSU_SUSFS 及其 11 个子开关。main 线是 0 项。
           n=$(grep -c '^config KSU_SUSFS' drivers/kernelsu/Kconfig)
-          test "$n" = 11 || { echo "::error::expected 11 KSU_SUSFS knobs, found $n - is KSU_PIN still on the builtin branch?"; exit 1; }
-          python3 .github/scripts/patch-ksu-mount-hide.py .
+          test "$n" = 12 || { echo "::error::expected 12 KSU_SUSFS knobs, found $n - is KSU_PIN still on the builtin branch?"; exit 1; }
+          MH=drivers/kernelsu/feature/mount_hide.c
+          grep -q 'int ksu_mount_hide_file_permission(struct file \*file, int mask)' "$MH" \
+            || { echo "::error::mount_hide lost ksu_mount_hide_file_permission()"; exit 1; }
+          grep -q 'ksu_should_hide_mount_for_current' "$MH" \
+            || { echo "::error::mount_hide lost the per-record predicate"; exit 1; }
+          grep -q 'return -ENOENT;' "$MH" \
+            && { echo "::error::mount_hide is back to failing the open (SukiSU#1035)"; exit 1; } || true
           ls -l drivers/kernelsu | head
 
       # LineageOS 的 vendor 配置链 + 我们的 fragment，本地和 CI 用的是同一个脚本
@@ -191,13 +207,13 @@ jobs:
           export PATH="$HOME/clang/bin:$PATH"
           MK="make O=out ARCH=arm64 TARGET_PRODUCT=marble LLVM=1 LLVM_IAS=1"
           if [ "${{ matrix.variant }}" = "ksu" ]; then
-            # 11 个 KSU_SUSFS* 就是 builtin 3.0.0 的全套：SUSFS 本体 + 10 个子功能。
-            # 3.0.0 新增的 PRIORITY_UID_FILTER 对应 SUSFS 2.4.0 的
-            # susfs_set_priority_uid_filter()，树里的 SUSFS 已同步到 2.4.0。
+            # 12 个 KSU_SUSFS* 就是 builtin 3.0.1 的全套：SUSFS 本体、INLINE_HOOK
+            # 后端 + 10 个子功能。PRIORITY_UID_FILTER 对应 SUSFS 2.4.0 的
+            # susfs_set_priority_uid_filter()，树里的 SUSFS 已在 2.4.0。
             # 崩溃根因不在 SUSFS 的任何子项，而在当时 KSU 的 mount_hide（SukiSU#1035，
-            # 已由 KSU_PIN 的修法解决）。config 由 CI 注入、不写进 fragment，理由同 KSU：
-            # 这些符号只有在 setup.sh 注入 drivers/kernelsu 之后才存在。
-            for cfg in KSU KPM KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
+            # 3.0.1 已改成链式包装）。config 由 CI 注入、不写进 fragment，理由同 KSU：
+            # 这些符号只有在注入 drivers/kernelsu 之后才存在。
+            for cfg in KSU KPM KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT \
                        KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG \
                        KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
                        KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT \
@@ -206,11 +222,11 @@ jobs:
               echo "CONFIG_${cfg}=y" >> out/.config
             done
             $MK olddefconfig >/dev/null
-            grep -q '^CONFIG_KSU=y$' out/.config || { echo "::error::CONFIG_KSU did not land (setup.sh not applied?)"; exit 1; }
+            grep -q '^CONFIG_KSU=y$' out/.config || { echo "::error::CONFIG_KSU did not land (KSU injection not applied?)"; exit 1; }
             grep -q '^CONFIG_KPM=y$' out/.config || { echo "::error::CONFIG_KPM did not land"; exit 1; }
             n=$(grep -cE '^CONFIG_KSU_SUSFS[A-Z_]*=y$' out/.config)
-            test "$n" = 11 || { echo "::error::expected 11 CONFIG_KSU_SUSFS*=y after olddefconfig, got $n"; grep -E 'KSU_SUSFS' out/.config; exit 1; }
-            echo "ksu variant: KSU + KPM + 11 SUSFS features enabled"
+            test "$n" = 12 || { echo "::error::expected 12 CONFIG_KSU_SUSFS*=y after olddefconfig, got $n"; grep -E 'KSU_SUSFS' out/.config; exit 1; }
+            echo "ksu variant: KSU + KPM + 12 SUSFS features enabled"
           else
             if grep -qE '^CONFIG_(KSU|KPM|KSU_SUSFS[A-Z_]*)=' out/.config; then
               echo "::error::bypass config must not enable KSU/KPM/SUSFS (setup.sh ran?)"; exit 1
@@ -250,7 +266,7 @@ jobs:
           echo "kernel: $KVER"
           echo "$KVER" | grep -q "5.10.269" || { echo "::error::version drifted: $KVER"; exit 1; }
           echo "$KVER" | grep -q "gki-lakitu" || { echo "::error::localversion suffix missing: $KVER"; exit 1; }
-          echo "SukiSU: $(grep -m1 -E 'SukiSU-(Ultra|Nova) version:' build.log || echo '(version line not found)')" 
+          echo "SukiSU: $(grep -m1 -E 'SukiSU.* version:' build.log || echo '(version line not found)')"
 
           CFG=$GITHUB_WORKSPACE/.github/scripts/extract-ikconfig
           chmod +x "$CFG"
@@ -260,12 +276,12 @@ jobs:
             grep -q "^CONFIG_KSU=y$" /tmp/built-config || { echo "::error::KSU missing in ksu build"; exit 1; }
             grep -q "^CONFIG_KPM=y$" /tmp/built-config || { echo "::error::KPM missing in ksu build"; exit 1; }
             n=$(grep -cE "^CONFIG_KSU_SUSFS[A-Z_]*=y$" /tmp/built-config)
-            test "$n" = 11 || { echo "::error::SUSFS in ikconfig: $n/11 features"; exit 1; }
+            test "$n" = 12 || { echo "::error::SUSFS in ikconfig: $n/12 features"; exit 1; }
             # SUSFS 的版本串是实机启动时第一行佐证（"susfs is initialized! version:
             # v2.4.0"），必须能在 Image 里找到——否则说明 susfs.o 根本没编进去。
             strings "$IMG" | grep -qF 'susfs is initialized! version: v2.4.0' \
               || { echo "::error::SUSFS v2.4.0 init string missing from Image"; exit 1; }
-            echo "SUSFS: 11/11 features in ikconfig, v2.4.0 marker in Image"
+            echo "SUSFS: 12/12 features in ikconfig, v2.4.0 marker in Image"
           else
             grep -Eq "^CONFIG_KSU=(y|m)$" /tmp/built-config && { echo "::error::KSU must be off in bypass build"; exit 1; }
             grep -Eq "^CONFIG_KPM=(y|m)$" /tmp/built-config && { echo "::error::KPM must be off in bypass build"; exit 1; }

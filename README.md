@@ -13,7 +13,7 @@ KernelPatch 两样，都不入库，按 commit 钉死。
 - DroidSpaces：namespace / SysV IPC / netfilter 配置，加 kABI padding
   （`include/linux/sched.h`、`sched/user.h`），开 `SYSVIPC` 不改结构体布局
 - SUSFS 2.4.0：树内提交 `5332250` + 2.4.0 升级
-- SukiSU Nova `builtin` 3.0.0：构建期注入 `drivers/kernelsu`，UAPI 6
+- SukiSU Nova `builtin` 3.0.1：构建期注入 `drivers/kernelsu`，UAPI 7
 - KernelPatch：构建期把 kpimg 预补丁进 Image，KPM 才能用
 
 基底就是 ROM 出厂用的那棵树，vermagic、KMI、CFI 天然对齐，不需要补 vendor hook。
@@ -31,7 +31,6 @@ KernelPatch 两样，都不入库，按 commit 钉死。
 | `.github/scripts/gen-config.sh` | 配置入口：vendor 配置链 + fragment，本地和 CI 同一份 |
 | `.github/scripts/verify-tree.sh` | 源码门禁：树身份、kABI padding、`gki_defconfig` 未被改动、SUSFS 钩子在位 |
 | `.github/scripts/kabi-layout-diff.py` | 比对两份 vmlinux 的同名类型尺寸，证明 kABI 未破 |
-| `.github/scripts/patch-ksu-mount-hide.py` | 让注入的 SukiSU `mount_hide` 在这棵 5.10 CFI 内核上真正装上过滤器 |
 | `docs/` | 基底来历、版本冻结、上游 README 原文 |
 
 树里的 delta 只有四组提交：kABI padding（`4da795e`）、SUSFS 2.3.0 导入（`5332250`）、
@@ -42,7 +41,7 @@ SUSFS 2.4.0 升级、配置与 CI（`14ce48f`）。改动全在提交里，revie
 
 CI 在 push 到 `main` 或手动 `Run workflow` 时跑，矩阵两个变体：
 
-- `ksu`：SukiSU Nova builtin 3.0.0（UAPI 6）+ 11 个 SUSFS 功能 + KernelPatch 预补丁
+- `ksu`：SukiSU Nova builtin 3.0.1（UAPI 7）+ 12 个 SUSFS 功能 + KernelPatch 预补丁
 - `bypass`：同一棵树，KSU 关掉
 
 产物是 AnyKernel3 zip 和裸 `Image`。
@@ -53,14 +52,17 @@ CI 在 push 到 `main` 或手动 `Run workflow` 时跑，矩阵两个变体：
 export PATH=<clang-r596125>/bin:$PATH    # clang r596125 (22.0.2)
 bash .github/scripts/verify-tree.sh .
 
-# 注入 SukiSU builtin，修 mount_hide 的符号解析，打开 KSU/SUSFS 配置
-# 仓库已改名 SukiSU-Ultra -> SukiSU-Nova；按新名 clone，setup.sh 里的旧地址只当兜底
-KSU_PIN=4bec532dd447e2852aa8932afa768255350c103a
-git clone https://github.com/SukiSU-Nova/SukiSU-Nova KernelSU
-curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/$KSU_PIN/kernel/setup.sh" | bash -s "$KSU_PIN"
-python3 .github/scripts/patch-ksu-mount-hide.py .
+# 注入 SukiSU builtin，打开 KSU/SUSFS 配置
+# v3.0.1 起主仓库在自建 Forgejo（GitHub 镜像的 builtin 还停在 4bec532）
+KSU_PIN=c776d8abddc2e67a4cfed5f2b6acff0f6869ada1
+git clone https://git.nya.shirkneko.top:20003/shirkneko/SukiSU.git KernelSU
+git -C KernelSU checkout "$KSU_PIN"
+ln -sfn ../KernelSU/kernel drivers/kernelsu
+grep -q kernelsu drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
+grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig \
+  || sed -i '/endmenu/i\source "drivers/kernelsu/Kconfig"' drivers/Kconfig
 bash .github/scripts/gen-config.sh . out -lakitu
-for c in KSU KPM KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
+for c in KSU KPM KSU_SUSFS KSU_SUSFS_INLINE_HOOK KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT \
         KSU_SUSFS_SPOOF_UNAME KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS \
         KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP \
         KSU_SUSFS_PRIORITY_UID_FILTER; do
@@ -80,7 +82,7 @@ KPM 还需要一步 KernelPatch 预补丁（`kptools -p -i Image -k kpimg -S <su
 - AnyKernel3 zip：用 SukiSU 管理器或支持 AK3 的刷写器刷，保留原 ramdisk
 - 裸 Image：用旧 boot 镜像的 ramdisk + 新 `Image` 用 `magiskboot` 重打，`fastboot flash`；
   A/B 设备两个槽都要刷
-- 管理器用 Nova 3.0.0（包名 `com.sukisu.nova`，UAPI 6）；旧管理器 v4.3.0 同为 UAPI 6，也能连
+- 管理器用 Nova 3.0.1（包名 `com.sukisu.nova`，UAPI 7）；UAPI 6 的 3.0.0 / v4.3.0 管理器不对位
 
 ## 注意事项
 
@@ -88,11 +90,16 @@ KPM 还需要一步 KernelPatch 预补丁（`kptools -p -i Image -k kpimg -S <su
 与校验只在这个范围内兼容，用别的版本编出来的内核会在第一次调用 vendor 模块时触发
 `Bad mode ... BTI` 然后 panic 重启。
 
-**`mount_hide` 要跑 `patch-ksu-mount-hide.py`**。关闭这条补丁不会编不过，也不会崩，
-只是过滤永远装不上：5.10 的 `CONFIG_CFI_CLANG` 把函数的跳表项（`.cfi_jt`）写进
-`proc_mounts.show`，上游按函数本体比对，于是每一行都是
-`mount_hide: proc_mounts show mismatch, not filtering`，功能静默失效。脚本改成按
-functable 解析（pre-KCFI 优先 `.cfi_jt`，6.1+ 取本体）。详见 `docs/version-pins.md`。
+**`mount_hide` 不再需要构建期补丁**。3.0.0 及以前把 `proc_mounts.show` 与 kallsyms 里
+找到的函数地址比对，5.10 的 `CONFIG_CFI_CLANG` 存进去的是跳表项（`.cfi_jt`），过滤器静默
+装不上；当时靠 `patch-ksu-mount-hide.py` 改成按 functable 解析。3.0.1 的上游改为链式包装
+`proc_mounts.show`，不再比对地址，补丁和脚本已删除。历史过程见 `docs/version-pins.md`。
+
+**本地增量构建改过 Kconfig 项后要清 `out/.thinlto-cache`**。`kernel/configs.c` 用
+`.incbin "kernel/config_data.gz"` 嵌 `/proc/config.gz`，但 Kbuild 的 ThinLTO 缓存不把这份
+输入算进 cache key；命中旧缓存时 Image 里的 ikconfig 停在上次配置（2026-12-25 实测：加了
+`CONFIG_KSU_SUSFS_INLINE_HOOK` 后仍是 11 项，与 `out/.config` 不一致）。清掉
+`out/.thinlto-cache` 后重链即可；CI 每次全新构建，不受影响。
 
 LTO 用 `LTO_CLANG_THIN`（stock 是 FULL）：FULL 链接阶段要 16GB 以上，GitHub runner 只有 7GB。
 
@@ -103,7 +110,7 @@ LTO 用 `LTO_CLANG_THIN`（stock 是 FULL）：FULL 链接阶段要 16GB 以上�
 
 - 内核：<https://github.com/LineageOS/android_kernel_xiaomi_sm8450>（`lineage-24.0` @ `eff4b404`）
 - DroidSpaces：<https://github.com/ravindu644/Droidspaces-OSS>（kABI 补丁在 `GKI/below-kernel-6.12/`）
-- SukiSU-Nova（原 SukiSU Ultra）：<https://github.com/SukiSU-Nova/SukiSU-Nova>（`builtin` 分支）
+- SukiSU-Nova（原 SukiSU Ultra）：<https://git.nya.shirkneko.top:20003/shirkneko/SukiSU>（`builtin` 分支；GitHub 镜像未同步 3.0.1）
 - SUSFS：<https://gitlab.com/simonpunk/susfs4ksu>（`gki-android12-5.10-dev` @ `1904690c`）
 - KernelPatch：<https://github.com/bmax121/KernelPatch>（`d4c88d6`）
 - kpimg：<https://github.com/SukiSU-Nova/SukiSU_patch>（`eec45788`）

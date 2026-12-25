@@ -8,7 +8,7 @@
 |---|---|---|
 | 内核基底 | LineageOS sm8450 `eff4b404`（5.10.269） | 仓库根的树 |
 | clang | `clang-r596125`（22.0.2） | CI `CLANG_URL` |
-| SukiSU-Nova（原 SukiSU Ultra） | `builtin` 分支 `4bec532dd447`（Nova 3.0.0，UAPI 6） | CI `KSU_PIN` |
+| SukiSU-Nova（原 SukiSU Ultra） | `builtin` 分支 `c776d8abddc2`（Nova 3.0.1，UAPI 7） | CI `KSU_PIN` |
 | SUSFS | `susfs4ksu` `gki-android12-5.10-dev` @ `1904690c58af`（2.4.0） | 树内提交 `5332250` + 2.4.0 升级 |
 | KernelPatch | `bmax121/KernelPatch` @ `d4c88d667268` | CI `KP_PIN` |
 | kpimg | `SukiSU-Nova/SukiSU_patch` @ `eec45788c9a1`，sha256 `14fc6564…f5ca`（294384 B） | CI `KPIMG_PIN` / `KPIMG_SHA256` |
@@ -33,25 +33,40 @@ CI 第一步校验 `clang version 22.0.2`，不匹配直接失败。
 ## SukiSU：用 builtin 分支
 
 > 2026-11 仓库改名：`SukiSU-Ultra/SukiSU-Ultra` → `SukiSU-Nova/SukiSU-Nova`；配套的
-> `ShirkNeko/SukiSU_patch` 也迁到 `SukiSU-Nova/SukiSU_patch`。旧名的网页/git 访问还能
-> 靠重定向撑一阵，迁移后的 `raw.githubusercontent.com` 不保证，`SukiSU_patch` 的旧地址
-> 在 2026-11-17 实测已经 404（sha256 仍是同一份 kpimg）。CI 和本文一律按新名取；pin 的
-> 提交在新仓库里原样存在，UAPI 不变。
+> `ShirkNeko/SukiSU_patch` 也迁到 `SukiSU-Nova/SukiSU_patch`。迁移后的
+> `raw.githubusercontent.com` 不保证，`SukiSU_patch` 的旧地址在 2026-11-17 实测已经
+> 404（sha256 仍是同一份 kpimg）。
+>
+> 2026-12-21 的 v3.0.1 起，release、构建产物和管理器更新源都迁到自建 Forgejo
+> `https://git.nya.shirkneko.top:20003/shirkneko/SukiSU`。GitHub 镜像没有跟上：它的
+> `builtin` 停在 `4bec532`（3.0.0），本 pin `c776d8ab` 只在 Forgejo 上，所以 CI 和本文
+> 的 KSU clone 走 Forgejo。`SukiSU_patch` 的 kpimg 仍在 GitHub，不受影响。
 
-只有 `builtin` 分支带 `CONFIG_KSU_SUSFS*`（11 项）和 `ksu_susfs_*` 超调用，main 线一项
+只有 `builtin` 分支带 `CONFIG_KSU_SUSFS*`（12 项）和 `ksu_susfs_*` 超调用，main 线一项
 都没有，所以要用 SUSFS 只能走这条线。
 
-UAPI 必须和管理器一致：Nova 3.0.0 和管理器 3.0.0（包名 `com.sukisu.nova`）都是 UAPI 6，
-旧管理器 v4.3.0 也是 UAPI 6，所以这次升级不强制换管理器。UAPI 5 的内核会让管理器首页报
-「需要更新内核」（`requiresNewKernel = managerUAPIVersion > kernelUAPIVersion`），且
-ksud 的 `ensure_uapi_version_matched` 让所有写操作失败。
+UAPI 必须和管理器一致：`builtin@c776d8ab`（3.0.1 线）和 Nova 3.0.1 管理器（包名
+`com.sukisu.nova`）都是 UAPI 7，升内核时要一起把管理器换到 3.0.1。Nova 3.0.0 管理器是
+UAPI 6 线。UAPI 较低的内核（如 UAPI 5）会让管理器首页报「需要更新内核」
+（`requiresNewKernel = managerUAPIVersion > kernelUAPIVersion`），且 ksud 的
+`ensure_uapi_version_matched` 让所有写操作失败。
 
-`1cfa5734` 是 2026-11-01 报的 mount_hide 崩溃（SukiSU#1035）的上游修法（2026-11-02 时
-`builtin` 的 head）。2026-11-15 的 `builtin` head `4bec532`（Nova 3.0.0）保留了同一套
-按记录过滤，并把内核侧扩到 11 个 SUSFS 开关：新增 `KSU_SUSFS_PRIORITY_UID_FILTER`，它调用
-SUSFS 2.4.0 才有的 `susfs_set_priority_uid_filter()` 与 `susfs_parse_priority_app_strings()`，
-所以树内 SUSFS 必须同步到 2.4.0。mount_hide 的符号解析仍然过不了 5.10 的 CFI 跳表，构建期
-补丁照旧（`.github/scripts/patch-ksu-mount-hide.py`，见下面「mount_hide」）。
+版本演进：
+
+- `1cfa5734` 是 2026-11-01 报的 mount_hide 崩溃（SukiSU#1035）的上游修法（2026-11-02 时
+  `builtin` 的 head），按记录过滤、open 不再失败。
+- `4bec532`（2026-11-15，Nova 3.0.0）把内核侧扩到 11 个 SUSFS 开关：新增
+  `KSU_SUSFS_PRIORITY_UID_FILTER`，调用 SUSFS 2.4.0 才有的
+  `susfs_set_priority_uid_filter()` 与 `susfs_parse_priority_app_strings()`，树内 SUSFS
+  因此同步到 2.4.0。它的 mount_hide 仍在比对 kallsyms 地址，5.10 的 CFI 跳表让过滤器
+  装不上，当时用构建期补丁解决。
+- `c776d8ab`（2026-12-17，Nova 3.0.1 窗口，当前 pin）UAPI 7。`builtin` 新增
+  `KSU_SUSFS_INLINE_HOOK`（12 项），它是开 SUSFS 时唯一支持的 hook 后端；mount_hide 改为
+  链式包装 `proc_mounts.show`，不再比对地址，5.10 的 CFI 跳表问题不存在了，构建期补丁
+  已删除（见下面「mount_hide」）。v3.0.1 的发布说明写明 suSFS 匹配 v2.4.0 ABI；新 builtin
+  用到的 `susfs_*()` 树内 2.4.0 都提供，所以 SUSFS pin 不变（`gki-android12-5.10-dev`
+  的 `kernel_patches/{fs,include/linux,50_*}` 在 `1904690c` 之后到 `fba6032`（2026-12-24）
+  没有任何变化）。
 
 ## SUSFS：烘进树
 
@@ -77,7 +92,7 @@ patch -p1 < ../susfs4ksu/kernel_patches/50_add_susfs_in_gki-android12-5.10.patch
 树里有两处本地适配：`-Wunused-function` 在 `CONFIG_WERROR=y` 下会变错误。原因写在
 提交正文里。
 
-配置是 11 个 SUSFS 功能全开，加 `KSU` 和 `KPM`。
+配置是 12 个 SUSFS 功能全开（含 `KSU_SUSFS_INLINE_HOOK` 后端），加 `KSU` 和 `KPM`。
 
 ## KernelPatch：KPM 必须预补丁
 
@@ -107,11 +122,9 @@ libincfs 的 `MountRegistry` 构造时 `std::ifstream("/proc/mounts")` 失败即
 
 `1cfa5734` 换成 main 线的做法：从 `security_file_permission()` 拿到每个文件的
 `proc_mounts`，把 `show` 指针换成自己的过滤器，按记录删掉模块挂载。open 始终成功，
-`/proc/mounts` 对 app 来说只是「没有那几行」。符号名走 kallsyms，前提是
-`CONFIG_KALLSYMS=y`（GKI 本来就有；`KALLSYMS_ALL` 只决定要不要带数据符号，函数符号
-无论如何都在）。功能默认关，管理器里可以开；开关打开时解析失败只会 `pr_err`，不会崩。
+`/proc/mounts` 对 app 来说只是「没有那几行」。功能默认关，管理器里可以开。
 
-上游用 `ksu_lookup_kernel_symbols()` 取 `show_vfsmnt()` 等三个函数的地址，拿它与
+3.0.0 及以前用 `ksu_lookup_kernel_symbols()` 取 `show_vfsmnt()` 等三个函数的地址，拿它与
 `proc_mounts.show` 比对。这在本树（5.10 + `CONFIG_CFI_CLANG`）不成立：函数地址被取用时
 存进结构体的是 CFI 跳表项 `.cfi_jt`，不是函数本体。
 
@@ -121,18 +134,24 @@ expected  ffffffdbf445f54c   show_vfsmnt
 ```
 
 于是 `p->show != expected`，过滤器永远装不上：open 正常（崩溃确实修了），但一个挂载都
-不隐藏，dmesg 只有一行 `mount_hide: proc_mounts show mismatch, not filtering`。
-`ksu_resolve_symbol_for_functable_hook()` 本来就是为这种情况写的（pre-KCFI 优先
-`.cfi_jt`，6.1+ 取本体），`patch-ksu-mount-hide.py` 把解析换成它，实测装了过滤器之后
-app / isolated 进程读到 151 行、root 152 行，测试挂载对前者不可见。
+不隐藏，dmesg 只有一行 `mount_hide: proc_mounts show mismatch, not filtering`。当时的
+`patch-ksu-mount-hide.py` 把解析换成 `ksu_resolve_symbol_for_functable_hook()`（pre-KCFI
+优先 `.cfi_jt`，6.1+ 取本体），实测装了过滤器之后 app / isolated 进程读到 151 行、
+root 152 行，测试挂载对前者不可见。
 
-和 SUSFS 的 `sus_mount` 不能同时生效：开着 `hide-sus-mnts-for-non-su-procs` 时，
-`mounts_open()` 装的 `show` 是 `susfs_show_vfsmnt()`，这里同样对不上，也只打一行
-mismatch，KSU 的过滤器不装。实测两种状态：SUSFS 隐藏关掉时 app 读 151 行、测试挂载
-不可见；打开后 app 读 152 行、那一行又出现了。要用哪个由管理员决定，别指望两个都开。
+`c776d8ab`（3.0.1 窗口）的上游实现改成链式包装：不再比对地址，直接把 `proc_mounts.show`
+当前装着的指针（`show_vfsmnt()` 本体，或 SUSFS `mounts_open()` 换上的
+`susfs_show_vfsmnt()`）存下来，换成自己的包装函数再链回去调用。CFI 跳表不再是前提，
+构建期补丁和 `patch-ksu-mount-hide.py` 一起删除。
 
-CI 钉住三件事：解析走 functable hook、`ksu_mount_hide_file_permission` 还在、不能再出现
-`return -ENOENT;`。
+历史（3.0.0 + 补丁）实测过与 SUSFS `hide-sus-mnts-for-non-su-procs` 互斥：开着它时
+`mounts_open()` 把 `show` 换成 `susfs_show_vfsmnt()`，地址比对不上，只打一行 mismatch、
+KSU 过滤器不装（关 SUSFS 隐藏时 app 读 151 行；打开后读 152 行、那一行又出现）。
+3.0.1 的链式实现理论上会把 SUSFS 换上的 `show` 一起链起来，两者不再靠地址相等来决策，
+但新实现与 SUSFS 同时开启的效果还没有上机数据，先用管理员只开一个的方式。
+
+CI 钉住三件事：`ksu_mount_hide_file_permission` 还在、`ksu_should_hide_mount_for_current`
+按记录判定还在、不能再出现 `return -ENOENT;`。
 
 ## CI 断言
 
@@ -140,17 +159,18 @@ CI 钉住三件事：解析走 functable hook、`ksu_mount_hide_file_permission`
   5 个点（`fs/susfs.c`、`fs/Makefile` 的 `susfs.o` 规则、`SUSFS_VERSION "v2.4.0"`、
   `fs/namei.c` 与 `security/selinux/hooks.c` 的钩子）。这些缺了不会编不过，只会静默
   少功能，所以必须硬断言
-- `Setup SukiSU Nova`：`drivers/kernelsu` 的 HEAD 等于 `KSU_PIN`，`Kconfig` 里有 11 个
-  `config KSU_SUSFS*`（builtin 的指纹），`patch-ksu-mount-hide.py` 的断言全过（functable
-  解析、`file_permission` 过滤器在位、没有 `return -ENOENT;`）
-- 配置门禁：ksu 变体 `olddefconfig` 后有 11 个 `CONFIG_KSU_SUSFS*=y`
+- `Setup SukiSU Nova`：`KernelSU` 的 HEAD 等于 `KSU_PIN`，`Kconfig` 里有 12 个
+  `config KSU_SUSFS*`（builtin 的指纹），以及 mount_hide 的三条断言
+  （`ksu_mount_hide_file_permission`、`ksu_should_hide_mount_for_current`、没有
+  `return -ENOENT;`）
+- 配置门禁：ksu 变体 `olddefconfig` 后有 12 个 `CONFIG_KSU_SUSFS*=y`
 - `KernelPatch prepatch`：`KP_PIN` 匹配、kpimg sha256 匹配、`kptools -l` 输出
   `patched=true` + `version=0xe00`、Image 里有 `KernelPatch Version:`
 - `Prepare AnyKernel3`：`AK3_PIN` 匹配，`tools/magiskboot` 788840 B、
   `tools/magiskpolicy` 356584 B（这两个工具版本漂移过，会让设备 panic）
 - 版本门禁：Image 里有 `5.10.269` 和 `droidspaces-lakitu`，ikconfig 里有
   `LTO_CLANG_THIN` / `CFI_CLANG` / `SYSVIPC` / `POSIX_MQUEUE`；ksu 变体再加
-  `KSU` / `KPM` / 11 个 SUSFS，bypass 变体反过来断言这些都不在
+  `KSU` / `KPM` / 12 个 SUSFS，bypass 变体反过来断言这些都不在
 
 ## kABI 证据
 
@@ -187,3 +207,4 @@ DroidSpaces 那对 kABI 补丁的唯一目的。实测方法：同一棵树编�
 | 2026-11-01 | SUSFS + KernelPatch 全套上机 | 解锁后 0 次 SIGABRT，`ksud kpm list` rc=0，dmesg 有 `KP KernelPatch Version: e00` 和 `susfs is initialized! version: v2.3.0` |
 | 2026-11-01 | CI `41297579532` 产物刷 `boot_a` | 45s 开机，ikconfig 7768 行 0 diff，`kptools -l` 为 `patched=true` |
 | 2026-11-01 | DroidSpaces v7.1.0 `check` + Alpine 3.22.1 容器 | `[MUST HAVE]` / `[RECOMMENDED]` 全绿，容器 start/run/stop 正常 |
+| 2026-12-25 | 升到 `builtin@c776d8ab`（Nova 3.0.1，UAPI 7）；本地完整构建（r596125 / THIN LTO，清 `.thinlto-cache` 重链） | Image 内有 `v3.0.1-c776d8ab@builtin`（`KernelSU version 35204`）与 `susfs is initialized! version: v2.4.0`；ikconfig 与 `out/.config` 逐行一致，`KSU` / `KPM` / 12 个 `KSU_SUSFS*` 全为 `y`；CI 构建与上机验收待做 |
